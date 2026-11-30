@@ -1,0 +1,154 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage[margin=24mm]{geometry}
+\usepackage{amsmath,graphicx,booktabs,float,hyperref}
+\hypersetup{hidelinks}
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{6pt}
+\begin{document}
+
+\begin{titlepage}
+\centering
+\vspace*{1.5cm}
+\includegraphics[width=0.34\textwidth]{logo.png}\\[1.4cm]
+{\Large Ain Shams University -- Faculty of Engineering\\[0.35cm]}
+{\large CSE485--CSE488: Deep Learning\\[0.9cm]}
+{\LARGE\bfseries Assignment 2: Image Classifiers\\[1.6cm]}
+
+\begin{tabular}{rl}
+\textbf{Name:} & Jana Tamer Maher\\[0.35cm]
+\textbf{ID:} & 23P0173
+\end{tabular}
+
+\vfill
+\end{titlepage}
+
+\section{Introduction}
+This assignment compares a k-nearest neighbor (k-NN) classifier implemented using NumPy with a convolutional neural network (CNN) implemented using PyTorch. Both models classify CIFAR-10 images. Two vectorized loss functions are also implemented and the classifiers are tested on five external images.
+\section{Data preparation}
+CIFAR-10 contains 50,000 training images and 10,000 test images, each with three RGB channels and a resolution of $32\times32$. Pixel values are scaled to $[0,1]$ and standardized channel-wise:
+\[
+ x'=\frac{x/255-\mu_c}{\sigma_c}.
+\]
+The selected channel statistics are $\mu=(0.4914,0.4822,0.4465)$ and $\sigma=(0.2470,0.2435,0.2616)$. The same constants are used for both models and external images. For k-NN, each image is flattened in channel-first order to 3,072 features. For the CNN, the shape remains $(3,32,32)$ and images are processed in batches of 64.
+\section{k-Nearest Neighbor}
+The classifier stores training samples and their labels. For every test sample it finds the $k$ nearest training samples and predicts the most frequent label. Ties in voting are resolved by selecting the smallest class index.
+\subsection{Vectorized distance derivation}
+The squared Euclidean distance between vectors $x$ and $z$ is
+\begin{align*}
+ d(x,z)^2 &= \sum_{j=1}^{D}(x_j-z_j)^2\\
+ &= \sum_j x_j^2 + \sum_j z_j^2 -2\sum_j x_jz_j\\
+ &= \|x\|_2^2+\|z\|_2^2-2x^Tz.
+\end{align*}
+For a test matrix $X$ and training matrix $Z$, the pairwise squared distance matrix is obtained by broadcasting the row-wise squared norms and subtracting $2XZ^T$. Small negative values caused by numerical rounding are clipped to zero before taking square roots. No explicit loops are used inside the distance calculation. Prediction is batched to reduce memory usage.
+\newpage
+\subsection{Cross-validation}
+Five-fold stratified cross-validation is performed on a reproducible subset of 5,000 training images with seed 42. Each fold uses 4,000 training samples and 1,000 validation samples. The candidate with the highest mean validation accuracy is selected.
+\begin{center}
+\small
+\begin{tabular}{rrrrrrr}
+\toprule
+$k$ & Fold 1 & Fold 2 & Fold 3 & Fold 4 & Fold 5 & Mean \\
+\midrule
+1 & 27.1 & 26.2 & 25.8 & 26.4 & 26.8 & 26.46\\
+3 & 28.0 & 25.7 & 26.1 & 25.2 & 27.4 & 26.48\\
+5 & 28.1 & 27.1 & 25.3 & 28.5 & 29.2 & \textbf{27.64}\\
+7 & 27.4 & 28.0 & 25.3 & 28.3 & 28.6 & 27.52\\
+9 & 26.1 & 26.1 & 26.2 & 28.6 & 28.7 & 27.14\\
+11 & 26.2 & 25.8 & 25.9 & 27.9 & 28.3 & 26.82\\
+\bottomrule
+\end{tabular}\\
+All accuracies are percentages.
+\end{center}
+\begin{figure}[H]\centering
+\includegraphics[width=.78\linewidth]{results/knn_cross_validation.png}
+\caption{Mean validation accuracy with standard deviation error bars.}
+\end{figure}
+The best candidate is $k=5$, with mean validation accuracy of 27.64\%. The final k-NN model uses all 50,000 training images and obtains 34.01\% test accuracy. The smaller subset reduces computation during tuning, but the optimal value of $k$ may differ for the full training set.
+\newpage
+\section{Loss functions}
+Both custom loss functions take a matrix of class scores and an array of correct class indices. Only the forward pass is implemented, without gradients or weight optimization.
+\subsection{Multiclass SVM hinge loss}
+For sample $i$, the score of the correct class is $s_{i,y_i}$. The margin is set to $\Delta=1$:
+\[
+ L_i=\sum_{j\ne y_i}\max(0,s_{i,j}-s_{i,y_i}+\Delta),\qquad
+ L=\frac{1}{N}\sum_{i=1}^N L_i.
+\]
+The correct class is excluded from the sum. A penalty occurs when an incorrect class score is not sufficiently lower than the correct score. NumPy broadcasting computes all margins simultaneously, and the correct-class margins are set to zero.
+\subsection{Cross-entropy loss}
+Softmax converts scores to class probabilities:
+\[
+ p_{i,j}=\frac{e^{s_{i,j}}}{\sum_c e^{s_{i,c}}}.
+\]
+Taking the negative logarithm of the correct class probability gives
+\begin{align*}
+ L_i&=-\log p_{i,y_i}\\
+ &=\log\left(\sum_c e^{s_{i,c}}\right)-s_{i,y_i}.
+\end{align*}
+For numerical stability, the maximum score of each row is subtracted before exponentiation. This does not change the softmax probabilities. The mean of the individual losses is returned.
+\subsection{Verification example}
+For scores $\left[\begin{smallmatrix}3&1&2\\1&2&3\end{smallmatrix}\right]$ and labels $[0,1]$, the expected hinge loss is 1.0000 and cross-entropy is 0.9076. The notebook includes assertions for these values and a comparison with PyTorch cross-entropy. The custom NumPy functions are kept separate from CNN training, which uses PyTorch automatic differentiation.
+\section{CNN architecture}
+The CNN extracts spatial features using three convolutional blocks. Each convolution uses a $3\times3$ kernel, stride 1 and padding 1. ReLU introduces nonlinearity and max pooling reduces spatial dimensions. The classifier uses dropout to reduce overfitting and produces ten raw class scores. Softmax is not added to the output because PyTorch's cross-entropy loss expects logits.
+\newpage
+\begin{center}
+\begin{tabular}{ll}
+\toprule
+Layer & Output shape (per image)\\\midrule
+Input & $3\times32\times32$\\
+Conv + ReLU + Pool & $32\times16\times16$\\
+Conv + ReLU + Pool & $64\times8\times8$\\
+Conv + ReLU + Pool & $128\times4\times4$\\
+Flatten & 2048\\
+Linear + ReLU + Dropout (0.5) & 128\\
+Linear & 10\\\bottomrule
+\end{tabular}
+\end{center}
+\section{CNN training and evaluation}
+The model is trained for 10 epochs with Adam, learning rate 0.001, batch size 64 and cross-entropy loss. For each batch, gradients are reset, a forward pass is performed, the loss is calculated, backpropagation computes gradients and Adam updates the parameters. Evaluation disables dropout and gradient computation.
+\begin{center}
+\begin{tabular}{rrr}\toprule
+Epoch & Training loss & Training accuracy (\%)\\\midrule
+1 & 1.5732 & 42.08\\2 & 1.1769 & 57.93\\3 & 1.0094 & 64.65\\4 & 0.8934 & 68.88\\5 & 0.8094 & 71.87\\6 & 0.7365 & 74.34\\7 & 0.6806 & 76.31\\8 & 0.6255 & 77.92\\9 & 0.5903 & 79.23\\10 & 0.5418 & 80.83\\\bottomrule
+\end{tabular}
+\end{center}
+\begin{figure}[H]\centering
+\includegraphics[width=\linewidth]{results/cnn_training_history.png}
+\caption{CNN training loss and accuracy over ten epochs.}
+\end{figure}
+The final test accuracy is 75.90\% and the test loss is 0.7276. Training loss decreases and training accuracy increases across the recorded epochs.
+\newpage
+\section{Model comparison}
+Both classifiers are evaluated on the same 10,000 CIFAR-10 test images.
+\begin{center}
+\begin{tabular}{lrr}\toprule
+Model & Test accuracy & Correct predictions\\\midrule
+k-NN ($k=5$) & 34.01\% & 3401\\
+CNN & 75.90\% & 7590\\\bottomrule
+\end{tabular}
+\end{center}
+\begin{figure}[H]\centering
+\includegraphics[width=.67\linewidth]{results/model_comparison.png}
+\caption{Test accuracy comparison.}
+\end{figure}
+The CNN improves accuracy by 41.89 percentage points. Unlike raw-pixel k-NN, it learns spatial features such as edges and textures. k-NN has little training cost but must compare each new sample with stored training samples. The CNN requires weight optimization during training but does not need to store the training images for prediction.
+\section{Internet image testing}
+Five external images are converted to RGB, resized to $32\times32$ and normalized using the same constants as CIFAR-10. The results are listed below.
+\begin{center}
+\begin{tabular}{lll}\toprule
+Actual class & k-NN prediction & CNN prediction\\\midrule
+Airplane & Airplane & Airplane\\
+Automobile & Ship & Automobile\\
+Cat & Airplane & Cat\\
+Dog & Dog & Dog\\
+Horse & Airplane & Deer\\\bottomrule
+\end{tabular}
+\end{center}
+\newpage
+\begin{figure}[H]\centering
+\includegraphics[width=\linewidth]{results/internet_predictions.png}
+\caption{Actual external images and predictions from both classifiers.}
+\end{figure}
+The k-NN classifier correctly predicts two of five images (40\%), while the CNN correctly predicts four (80\%). Both misclassify the horse. Background, object position, image resizing and differences from CIFAR-10 may contribute to errors, but these causes were not individually tested. Five images are too few to estimate general real-world accuracy reliably.
+\section{Conclusion}
+The experiment demonstrates vectorized distance computation, cross-validation, forward-only loss functions and CNN training. The CNN achieves higher accuracy on both the CIFAR-10 test set and the five external images. Limitations include raw-pixel distance sensitivity, tuning k-NN on a smaller training subset and the limited number of external images. Possible improvements include feature-based nearest neighbors, data augmentation and a larger external evaluation set.
+\end{document}
